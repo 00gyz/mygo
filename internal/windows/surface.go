@@ -121,6 +121,11 @@ type surface struct {
 	clientComposition platform.InputComposition
 	w                 *window
 	hwnd              uintptr
+	// keepSize keeps the surface its size while the window is minimized,
+	// for automation to lay out and draw it out of sight
+	// (KeepSizeWhenMinimized); width and height are its size when fit last.
+	keepSize      bool
+	width, height int32
 
 	paintDC uintptr
 	// now tells that a frame draws at once: one a resize draws, or one
@@ -197,9 +202,13 @@ func newSurface(w *window) *surface {
 
 // fit makes the surface fill the client area of its window.
 func (s *surface) fit() {
+	if s.keepSize && s.w.IsMinimized() {
+		return
+	}
 	var r rect
 	procGetClientRect.Call(s.w.hwnd, uintptr(unsafe.Pointer(&r)))
-	procSetWindowPos.Call(s.hwnd, 0, 0, 0, uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoZOrder|swpNoActivate)
+	s.width, s.height = r.Right-r.Left, r.Bottom-r.Top
+	procSetWindowPos.Call(s.hwnd, 0, 0, 0, uintptr(s.width), uintptr(s.height), swpNoZOrder|swpNoActivate)
 }
 
 func (s *surface) dpi() int { return dpiOf(s.w.hwnd) }

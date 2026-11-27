@@ -59,3 +59,18 @@ func TestTransformedThinBorderGradientAndImage(t *testing.T) {
 		t.Fatalf("rotated image colors: %v %v", at(45, 21), at(45, 38))
 	}
 }
+
+// An image whose owner dropped its pixels once the GPU had them, leaving
+// an empty slice, draws nothing rather than reading past it: capturing a
+// window in the tray, whose images released their memory, crashed so.
+func TestDroppedImageDrawsNothing(t *testing.T) {
+	s := &scene.Scene{Width: 60, Height: 40, Clear: scene.Color{R: 9, G: 9, B: 9, A: 255}}
+	img := scene.NewImageRGBA(2, 1, []byte{255, 0, 0, 255, 0, 0, 255, 255})
+	img.Pix = img.Pix[:0]
+	s.Ops = []scene.Op{
+		{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 10}, Src: scene.Rect{W: 2, H: 1}, Image: img, Transform: scene.Translation(30, 10).Mul(scene.Rotation(30))},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 2, Y: 2, W: 20, H: 10}, Src: scene.Rect{W: 2, H: 1}, Image: img},
+	}
+	m := NewImage(60, 40)
+	Render(m, s)
+}
