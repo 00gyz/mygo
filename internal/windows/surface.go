@@ -140,6 +140,11 @@ type surface struct {
 	caret    platform.RectF
 	input    platform.TextInputState
 
+	// touch follows the fingers on the surface (fingerMessage);
+	// fingerAutomated tells that the finger is a tool's (AutomationFinger).
+	touch           platform.TouchGesture
+	fingerAutomated bool
+
 	// keyTaken tells that the content took the key down, whose
 	// WM_SYSCHAR then opens no menu.
 	keyTaken bool
@@ -529,6 +534,21 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		// resized.
 		s.drawNow()
 		return 0, true
+	case wmPointerDown, wmPointerUpdate, wmPointerUp:
+		if s.pointerMessage(m, wp, lp) {
+			// A finger the gesture follows, of which DefWindowProc makes
+			// no mouse.
+			return 0, true
+		}
+		// A pen, or a finger the gesture leaves, whose mouse messages
+		// DefWindowProc makes.
+		return 0, false
+	case wmPointerCaptureChanged:
+		// A finger another window took: the gesture ends with no tap.
+		if s.touchCaptureLost(wp) {
+			return 0, true
+		}
+		return 0, false
 	case wmMouseMove:
 		if !s.tracking {
 			tme := trackMouseEvent{Flags: tmeLeaveFlag, Track: hwnd}
@@ -665,7 +685,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			return 0, true
 		}
 		if k, physical, ok := keyAndPosition(wp, lp, false, modifiers); ok {
-			s.keyTaken = s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: k, PhysicalKey: physical, Mods: modifiers, Repeat: lp&(1<<30) != 0})
+			s.keyTaken = s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: k, PhysicalKey: physical, Keypad: keypadVK(wp), Mods: modifiers, Repeat: lp&(1<<30) != 0})
 		}
 		if !s.keyTaken && s.menuShortcut(wp, true) {
 			return 0, true
@@ -678,7 +698,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
 		if k, physical, ok := keyAndPosition(wp, lp, true, modifiers); ok {
-			s.send(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: k, PhysicalKey: physical, Mods: modifiers})
+			s.send(platform.SurfaceEvent{Kind: platform.KeyReleased, Key: k, PhysicalKey: physical, Keypad: keypadVK(wp), Mods: modifiers})
 		}
 		return 0, m == wmKeyUp
 	case wmSysChar:
@@ -813,6 +833,10 @@ func keyAndPosition(vk, lp uintptr, release bool, modifiers platform.Modifiers) 
 	return k, physical, true
 }
 
+// keypadVK reports whether a virtual key is of the numeric keypad, with
+// NumLock on: VK_NUMPAD0 to VK_DIVIDE (SurfaceEvent.Keypad).
+func keypadVK(vk uintptr) bool { return vk >= 0x60 && vk <= 0x6F }
+
 // vkKey maps a virtual key code to the key it stands for.
 func vkKey(vk uintptr) platform.Key {
 	switch {
@@ -858,7 +882,7 @@ func vkKey(vk uintptr) platform.Key {
 		return platform.KeyDown
 	case 0xBD, 0x6D:
 		return platform.KeyMinus
-	case 0xBB:
+	case 0xBB, 0x6B: // the keypad's plus, as Ctrl+= zooms in
 		return platform.KeyEqual
 	case 0xBC:
 		return platform.KeyComma

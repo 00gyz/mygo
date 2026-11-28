@@ -44,6 +44,13 @@ var automationActions = []struct {
 // at 60 Hz, so at least one frame is drawn between them.
 const automationFrameGap = 40 * time.Millisecond
 
+// automationFingerEvent marks, in a batch, a finger on the touchscreen
+// rather than an event for the content: Button is its phase (0 down, 1
+// moving, 2 lifted) and ID its time in milliseconds from the first. It
+// goes through the window's surface as a touchscreen's WM_POINTER
+// messages do (win.AutomationFinger), and never to the content as it is.
+const automationFingerEvent platform.SurfaceEventKind = 250
+
 // Automate sends input through the same content handler as native input,
 // or reads the window's controls (see AutomationInput). Coordinate units
 // are DIPs relative to the window's content.
@@ -67,6 +74,23 @@ func (w *Window) Automate(in AutomationInput) (result AutomationResult, err erro
 	if err != nil {
 		return
 	}
+	start := uint32(time.Now().UnixMilli())
+	// finger gives the surface a finger's message, or, where the gesture
+	// leaves the finger, the content the mouse Windows makes of it.
+	finger := func(e platform.SurfaceEvent) {
+		if win.AutomationFinger(w.NativeHandle(), e.Button, e.X, e.Y, start+uint32(e.ID)) {
+			return
+		}
+		at := platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y}
+		switch e.Button {
+		case 0:
+			conn.Event(at)
+			at.Kind, at.Clicks = platform.PointerDown, 1
+		case 2:
+			at.Kind, at.Clicks = platform.PointerUp, 1
+		}
+		conn.Event(at)
+	}
 	for i, batch := range batches {
 		if i > 0 {
 			time.Sleep(automationFrameGap)
@@ -80,6 +104,10 @@ func (w *Window) Automate(in AutomationInput) (result AutomationResult, err erro
 			for _, event := range batch {
 				if w.conn != conn {
 					break
+				}
+				if event.Kind == automationFingerEvent {
+					finger(event)
+					continue
 				}
 				conn.Event(event)
 			}
@@ -201,6 +229,9 @@ func (w *Window) automate(in AutomationInput) (AutomationResult, [][]platform.Su
 	pointer := func(kind platform.SurfaceEventKind, p *AutomationPoint, button, clicks int) {
 		events = append(events, platform.SurfaceEvent{Kind: kind, X: p.X, Y: p.Y, Button: button, Clicks: clicks})
 	}
+	finger := func(phase int, p *AutomationPoint, ms uint64) {
+		events = append(events, platform.SurfaceEvent{Kind: automationFingerEvent, X: p.X, Y: p.Y, Button: phase, ID: ms})
+	}
 	switch in.Action {
 	case "click", "double_click", "right_click", "move", "scroll":
 		if !valid(point) || node != nil && node.States&platform.AccessOffscreen != 0 {
@@ -250,6 +281,36 @@ func (w *Window) automate(in AutomationInput) (AutomationResult, [][]platform.Su
 		}
 		flush()
 		pointer(platform.PointerUp, &in.Path[len(in.Path)-1], 0, 1)
+	case "tap", "long_press":
+		// A finger on a touchscreen: a tap clicks, one held right-clicks.
+		if !valid(point) || node != nil && node.States&platform.AccessOffscreen != 0 {
+			return result, nil, errors.New("point is outside the window or the element is offscreen")
+		}
+		hold := uint64(60)
+		if in.Action == "long_press" {
+			hold = 700
+		}
+		finger(0, point, 0)
+		flush()
+		finger(2, point, hold)
+	case "swipe":
+		// A finger dragged across a touchscreen, which scrolls what is
+		// under it, or drags a slider or a title bar as the mouse does.
+		if len(in.Path) < 2 || len(in.Path) > 64 {
+			return result, nil, errors.New("swipe requires 2 to 64 content points")
+		}
+		for i := range in.Path {
+			if !valid(&in.Path[i]) {
+				return result, nil, errors.New("swipe path leaves the content window")
+			}
+		}
+		finger(0, &in.Path[0], 0)
+		for i := 1; i < len(in.Path); i++ {
+			flush()
+			finger(1, &in.Path[i], uint64(16*i))
+		}
+		flush()
+		finger(2, &in.Path[len(in.Path)-1], uint64(16*len(in.Path)))
 	case "key":
 		key, mods, err := automationKey(in.Key, in.Mods)
 		if err != nil {
@@ -278,7 +339,7 @@ func (w *Window) automate(in AutomationInput) (AutomationResult, [][]platform.Su
 	for i := len(batches) - 1; i >= 0 && result.Pointer == nil; i-- {
 		for j := len(batches[i]) - 1; j >= 0 && result.Pointer == nil; j-- {
 			switch e := batches[i][j]; e.Kind {
-			case platform.PointerMove, platform.PointerDown, platform.PointerUp, platform.PointerScroll:
+			case platform.PointerMove, platform.PointerDown, platform.PointerUp, platform.PointerScroll, automationFingerEvent:
 				result.Pointer = &AutomationPoint{X: e.X, Y: e.Y}
 			}
 		}

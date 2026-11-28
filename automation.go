@@ -16,7 +16,9 @@ type AutomationPoint struct {
 
 // AutomationInput is what Window.Automate does: "inspect" reads the
 // controls; "click", "double_click", "right_click", "move", "drag",
-// "scroll", "key" and "type" send input; an action a control lists
+// "scroll", "key" and "type" send input; "tap", "long_press" and
+// "swipe" (along Path) are a finger on a touchscreen, through the
+// window's touch gesture (Windows' WM_POINTER); an action a control lists
 // ("activate", "focus", "increment", "decrement", "set_value",
 // "scroll_into_view", "expand", "collapse") performs it on Element.
 type AutomationInput struct {

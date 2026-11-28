@@ -34,3 +34,23 @@ func KeepSizeWhenMinimized(hwnd uintptr) {
 		procSetWindowPos.Call(s.hwnd, 0, 0, 0, uintptr(s.width), uintptr(s.height), swpNoZOrder|swpNoActivate)
 	}
 }
+
+// AutomationFinger gives the surface of a window a finger's
+// WM_POINTERDOWN (phase 0), WM_POINTERUPDATE (1) or WM_POINTERUP (2) at
+// x, y in DIPs at time t, in milliseconds, as a touchscreen would, and
+// reports whether the gesture took it (fingerMessage). One it leaves, as
+// on a drag region or a slider, is the mouse's, which DefWindowProc would
+// make of it: the caller sends that. It runs on the main thread.
+func AutomationFinger(hwnd uintptr, phase int, x, y float64, t uint32) bool {
+	s := surfaceByHandle(hwnd)
+	if s == nil || phase < 0 || phase > 2 {
+		return false
+	}
+	// A pointer ID of its own, which no touchscreen gives so high.
+	const id = 0xFFF0
+	m := [...]uint32{wmPointerDown, wmPointerUpdate, wmPointerUp}[phase]
+	flags := [...]uintptr{pointerMessageFlagPrimary | pointerMessageFlagInContact, pointerMessageFlagInContact, 0}[phase]
+	s.fingerAutomated = true
+	defer func() { s.fingerAutomated = false }()
+	return s.fingerMessage(m, flags<<16|id, x, y, t)
+}
