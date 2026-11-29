@@ -282,7 +282,9 @@ func (rt *engine) dragScroll() {
 		}
 		var dy float32
 		_, y := s.local(rt.pointerX, rt.pointerY)
-		switch top, bottom := y, s.h-y; {
+		// From the edges of what shows: bars over the container's own, as
+		// its scroll bars know, leave the pointer no way there.
+		switch top, bottom := y-s.barInset[0], s.h-s.barInset[2]-y; {
 		case top < edge:
 			dy = -(edge - top) / 2
 		case bottom < edge:

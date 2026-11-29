@@ -101,6 +101,11 @@ type ListState struct {
 	// number of rows for the end. Move them there: the list shows where
 	// they would go as they are dragged, and scrolls near its edges.
 	Reorder func(rows []int, to int)
+	// Fixed, when set, reports whether row i stays where it is in a list
+	// with Reorder, as a title over the rows or a note under them: it is
+	// not dragged, and rows go before the rows over it and after those
+	// under it.
+	Fixed func(row int) bool
 	// DragSelect, with Selection, chooses rows as the pointer drags over
 	// them from the row it pressed: those from that row to the one under
 	// the pointer, as a Shift-click on it would, and with Cmd (Ctrl on
@@ -737,7 +742,7 @@ func (f *listFrame) build(i int) *node {
 			})
 		}
 	}
-	if s.Reorder != nil && !f.isHeader(i) {
+	if s.Reorder != nil && !f.isFixed(i) {
 		w.dragFrom(func() any { return &rowDrag{s: s, rows: f.dragged(i)} })
 		if w.Dragging() {
 			// Where the row was, as it moves with the pointer.
@@ -766,6 +771,11 @@ func (f *listFrame) buildLate(i int) *node {
 }
 
 func (f *listFrame) isHeader(i int) bool { return f.s.Header != nil && f.s.Header(i) }
+
+// isFixed reports whether row i is not dragged, nor rows before it (Fixed).
+func (f *listFrame) isFixed(i int) bool {
+	return f.isHeader(i) || f.s.Fixed != nil && f.s.Fixed(i)
+}
 
 // cursor returns where the keys move the choice from, or nil when the list
 // does not choose rows: *Selected, or the row last chosen in a list
@@ -864,7 +874,7 @@ func (f *listFrame) dropAt(y float32) int {
 	to, below := -1, -1
 	for id, r := range f.s.rows {
 		st := f.c.rt.states[id]
-		if st == nil || f.isHeader(r.row) {
+		if st == nil || f.isFixed(r.row) {
 			continue
 		}
 		if y < st.y+st.h/2 {

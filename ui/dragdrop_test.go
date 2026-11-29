@@ -148,6 +148,60 @@ func TestListReorder(t *testing.T) {
 	}
 }
 
+// A fixed row is not dragged, and rows dropped over or under it go to the
+// first or the last of the others.
+func TestListReorderFixed(t *testing.T) {
+	items := []string{"title", "a", "b", "c", "note"}
+	var moves [][]int
+	s := ListState{
+		Key:     func(i int) any { return items[i] },
+		Fixed:   func(i int) bool { return i == 0 || i == len(items)-1 },
+		Reorder: func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) },
+	}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, len(items), func(i int) {
+			coreText(c, items[i]).Padding(8)
+		}).Grow(1)
+	}, 300, 400)
+	title, _ := tt.Find("title")
+	b, _ := tt.Find("b")
+	note, _ := tt.Find("note")
+	drag(tt, title.X, title.Y+title.H/2, b.X, b.Y+b.H)
+	if len(moves) != 0 {
+		t.Fatalf("the title moved: %v", moves)
+	}
+	drag(tt, b.X, b.Y+b.H/2, title.X, title.Y+2)
+	drag(tt, b.X, b.Y+b.H/2, note.X, note.Y+note.H-2)
+	if len(moves) != 2 || !slices.Equal(moves[0], []int{2, 1}) || !slices.Equal(moves[1], []int{2, 4}) {
+		t.Errorf("moves %v", moves)
+	}
+}
+
+// A list whose edges are under bars scrolls where they begin.
+func TestDragScrollsAtTheInsets(t *testing.T) {
+	var s ListState
+	s.Reorder = func([]int, int) {}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, 100, func(i int) {
+			coreText(c, fmt.Sprint("row ", i)).Padding(8)
+		}).Grow(1).ScrollbarInsets(60, 0, 100, 0)
+	}, 300, 400)
+	row, _ := tt.Find("row 3")
+	tt.Press(row.X, row.Y+row.H/2)
+	tt.Move(row.X, 200)
+	tt.settle()
+	if _, ok := tt.Find("row 0"); !ok {
+		t.Fatal("scrolled away from the edges")
+	}
+	tt.Move(row.X, 290)
+	for range 30 {
+		tt.Frame()
+	}
+	if r, ok := tt.Find("row 0"); ok && r.Y >= 0 {
+		t.Error("did not scroll over the bottom bar")
+	}
+}
+
 // A press on a control taking clicks alone, inside an element that drags
 // a value, drags that element once it moves, and is no click; a press that
 // does not move clicks the control. Controls taking the pointer's moves,
