@@ -76,7 +76,7 @@ Next to the installers of each platform it writes:
 - `my-app-1.2.0-darwin-arm64.tar.gz`, the app as installed, named after
   the app's [`slug`](configuration.md#the-app),
 - [delta updates](#delta-updates) from the versions before, such as
-  `my-app-1.1.0-to-1.2.0-darwin-arm64.delta`, and
+  `my-app-1.2.0-darwin-arm64-from-1.1.0.delta`, and
 - `update-darwin-arm64.json`, the manifest: the version, its release
   notes, the date, and the URL, size and signature of the archive and of
   each delta.
@@ -193,6 +193,11 @@ build. A delta that is not smaller than the
 archive is left out. Builds need to download the published updates then;
 when they cannot, such as for the first version, they make no deltas and
 say why.
+
+`MYGO_UPDATER_DELTA_FEEDS` names the manifests to read instead, apart by
+spaces, with `{target}` for the target: first that of the channel built,
+such as the prereleases', and then those of other channels, whose newest
+version gets a delta too, for the users who change channels.
 
 An app whose version has a delta downloads it, checks its signature and
 makes the new version from itself next to it, checking that every file has

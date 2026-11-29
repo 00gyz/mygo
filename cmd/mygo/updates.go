@@ -273,6 +273,20 @@ func writeSigned(path string, key ed25519.PrivateKey, write func(io.Writer) erro
 	return info.Size(), update.Sign(key, sum.Sum(nil)), nil
 }
 
+// deltaFeeds returns the URLs of the manifests whose versions get delta
+// updates: the app's feed, or those MYGO_UPDATER_DELTA_FEEDS lists, apart
+// by spaces, {target} standing for the target. The first is of the channel
+// built, whose versions before its newest get them too and which the next
+// build goes on from; the others are of other channels, whose newest
+// version does, as that of the release whose prereleases are built.
+func deltaFeeds(c *Config, target string) []string {
+	feeds := strings.Fields(strings.ReplaceAll(os.Getenv("MYGO_UPDATER_DELTA_FEEDS"), "{target}", target))
+	if len(feeds) == 0 {
+		feeds = []string{c.updateFeed(target)}
+	}
+	return feeds
+}
+
 // writeDeltas makes delta updates to the app of target in stage from the
 // n versions before it, as Sparkle does: the version of the published
 // manifest of target and those it lists as previous, whose archives it
@@ -280,27 +294,36 @@ func writeSigned(path string, key ed25519.PrivateKey, write func(io.Writer) erro
 // deltas from, and returns the files written. Deltas only save downloads,
 // so a version without one is skipped with a message.
 func writeDeltas(c *Config, key ed25519.PrivateKey, stage, target string, entries []string, m *update.Manifest, n int) ([]string, error) {
-	published, err := fetchManifest(c.updateFeed(target))
-	if err != nil {
-		if errors.Is(err, errNotPublished) {
-			logf("No delta updates for %s: no version is published yet", target)
-		} else {
-			warnf("No delta updates for %s: %v", target, err)
-		}
-		return nil, nil
-	}
 	var bases []update.Archive
-	for _, a := range append([]update.Archive{{Version: published.Version, URL: published.URL, Size: published.Size, Signature: published.Signature}}, published.Previous...) {
-		if update.Compare(a.Version, c.Version) < 0 && !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
-			bases = append(bases, a)
+	for i, feed := range deltaFeeds(c, target) {
+		published, err := fetchManifest(feed)
+		if err != nil {
+			if errors.Is(err, errNotPublished) {
+				logf("No delta updates for %s from %s: no version is published yet", target, feed)
+			} else {
+				warnf("No delta updates for %s from %s: %v", target, feed, err)
+			}
+			continue
+		}
+		earlier := []update.Archive{{Version: published.Version, URL: published.URL, Size: published.Size, Signature: published.Signature}}
+		most := 1
+		if i == 0 {
+			earlier, most = append(earlier, published.Previous...), n
+		}
+		for _, a := range earlier {
+			if most > 0 && update.Compare(a.Version, c.Version) < 0 && !slices.ContainsFunc(bases, func(b update.Archive) bool { return b.Version == a.Version }) {
+				bases = append(bases, a)
+				most--
+			}
+		}
+		if i == 0 {
+			m.Previous = bases[:min(len(bases), n-1)]
 		}
 	}
 	if len(bases) == 0 {
-		logf("No delta updates for %s: the published version is %s", target, published.Version)
+		logf("No delta updates for %s: no earlier version is published", target)
 		return nil, nil
 	}
-	bases = bases[:min(len(bases), n)]
-	m.Previous = bases[:min(len(bases), n-1)]
 
 	work, err := os.MkdirTemp("", "mygo-delta-")
 	if err != nil {
@@ -314,7 +337,7 @@ func writeDeltas(c *Config, key ed25519.PrivateKey, stage, target string, entrie
 	}
 	var files []string
 	for i, base := range bases {
-		name := c.slug() + "-" + base.Version + "-to-" + c.Version + "-" + target + ".delta"
+		name := c.slug() + "-" + c.Version + "-" + target + "-from-" + base.Version + ".delta"
 		path := filepath.Join(stage, name)
 		d, err := writeDelta(key, base, filepath.Join(work, strconv.Itoa(i)), path, c.Version, newDir, newEntries)
 		switch {
