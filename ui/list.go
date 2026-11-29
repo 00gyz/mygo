@@ -106,6 +106,12 @@ type ListState struct {
 	// not dragged, and rows go before the rows over it and after those
 	// under it.
 	Fixed func(row int) bool
+	// Lift, with Reorder, leaves showing a drag to the app, by Drag: the
+	// list draws neither the copy following the pointer nor the line where
+	// the rows would go. The drag keeps to the list: it scrolls at the
+	// list's edges and past them, and drops wherever the pointer lets go,
+	// Reorder hearing of rows dropped where they were too.
+	Lift bool
 	// DragSelect, with Selection, chooses rows as the pointer drags over
 	// them from the row it pressed: those from that row to the one under
 	// the pointer, as a Shift-click on it would, and with Cmd (Ctrl on
@@ -247,6 +253,9 @@ type ListState struct {
 		x, y  float32
 		frame uint64
 	}
+	// lifted is the drag of rows the app shows (Lift), while lifting.
+	lifted  RowDrag
+	lifting bool
 	// dragSel is the drag choosing rows (DragSelect): the row pressed, the
 	// state of its element, and whether it adds to the rows chosen.
 	dragSel struct {
@@ -513,6 +522,12 @@ func buildList(c *context, e, owner *node, s *ListState, n int, row func(i int),
 		if d := &s.dragSel; d.on && d.from < n && (d.from < first || d.from >= last) && (!ok || d.from != focus) {
 			f.build(d.from)
 		}
+		// And the row grabbed of those being dragged to another place.
+		if rt.drag != nil {
+			if d, ok2 := rt.drag.value.(*rowDrag); ok2 && d.s == s && d.row < n && (d.row < first || d.row >= last) && (!ok || d.row != focus) {
+				f.build(d.row)
+			}
+		}
 		if s.Header != nil && n > 0 {
 			if h := s.headerAbove(a, n); h >= 0 && (h < first || h >= last) && (!ok || h != focus) {
 				f.build(h)
@@ -743,10 +758,12 @@ func (f *listFrame) build(i int) *node {
 		}
 	}
 	if s.Reorder != nil && !f.isFixed(i) {
-		w.dragFrom(func() any { return &rowDrag{s: s, rows: f.dragged(i)} })
+		w.dragFrom(func() any { return &rowDrag{s: s, rows: f.dragged(i), row: i} })
 		if w.Dragging() {
 			// Where the row was, as it moves with the pointer.
-			w.Opacity(0.4)
+			if !s.Lift {
+				w.Opacity(0.4)
+			}
 		}
 	}
 	saved := c.row
@@ -796,9 +813,31 @@ func (s *ListState) cursor() *int {
 type rowDrag struct {
 	s    *ListState
 	rows []int
+	row  int // the one grabbed
 }
 
 func (d *rowDrag) dragCount() int { return len(d.rows) }
+
+// dragKeeper returns the list the drag keeps to, 0 for none (Lift).
+func (d *rowDrag) dragKeeper() uint64 {
+	if !d.s.Lift {
+		return 0
+	}
+	return d.s.frame.owner.id
+}
+
+// RowDrag is a drag of rows of a list (ListState.Drag): the row grabbed, as
+// it was as the drag began, where the pointer is in the window, and where in
+// the row it grabbed it.
+type RowDrag struct {
+	Row          int
+	X, Y         float32
+	GrabX, GrabY float32
+}
+
+// Drag returns the drag of the list's rows, as of the list's last frame, or
+// false with none.
+func (s *ListState) Drag() (RowDrag, bool) { return s.lifted, s.lifting }
 
 // dragged returns the rows a drag from row i moves: those chosen when it
 // is one of them, else row i.
@@ -820,6 +859,7 @@ func (f *listFrame) dragged(i int) []int {
 // they would go, and moves them there as they drop (ListState.Reorder).
 func (f *listFrame) reorder() {
 	s, e := f.s, f.e
+	s.lifting = false
 	if s.Reorder == nil {
 		return
 	}
@@ -849,10 +889,15 @@ func (f *listFrame) reorder() {
 	to := f.dropAt(y)
 	if dropped {
 		// Rows already there stay.
-		if !(len(d.rows) == 1 && (to == d.rows[0] || to == d.rows[0]+1)) {
+		if s.Lift || !(len(d.rows) == 1 && (to == d.rows[0] || to == d.rows[0]+1)) {
 			s.Reorder(d.rows, to)
 			rt.consumed = true
 		}
+		return
+	}
+	if s.Lift {
+		s.lifting = true
+		s.lifted = RowDrag{Row: d.row, X: rt.pointerX, Y: rt.pointerY, GrabX: rt.drag.offX, GrabY: rt.drag.offY}
 		return
 	}
 	t := f.c.theme

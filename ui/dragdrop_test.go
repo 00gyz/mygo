@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -173,6 +174,43 @@ func TestListReorderFixed(t *testing.T) {
 	drag(tt, b.X, b.Y+b.H/2, title.X, title.Y+2)
 	drag(tt, b.X, b.Y+b.H/2, note.X, note.Y+note.H-2)
 	if len(moves) != 2 || !slices.Equal(moves[0], []int{2, 1}) || !slices.Equal(moves[1], []int{2, 4}) {
+		t.Errorf("moves %v", moves)
+	}
+}
+
+// A list whose app shows the drag tells it where it is, keeps it wherever
+// the pointer goes, scrolls on past its edge with the row dragged out of
+// view, and drops outside it.
+func TestListLift(t *testing.T) {
+	var moves [][]int
+	s := ListState{Lift: true, Reorder: func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) }}
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, 200, func(i int) {
+			coreText(c, fmt.Sprint("row ", i)).Padding(8)
+		}).Height(300)
+		coreBox(c).Height(100)
+	}, 300, 400)
+	row, _ := tt.Find("row 1")
+	tt.Press(row.X+10, row.Y+6)
+	tt.Move(row.X+10, row.Y+60)
+	tt.settle()
+	d, ok := s.Drag()
+	if !ok || d.Row != 1 || d.Y != row.Y+60 || d.GrabY <= 0 {
+		t.Fatalf("dragging %+v %v", d, ok)
+	}
+	tt.Move(row.X+10, 390)
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if first, _ := s.Visible(); first <= 1 {
+		t.Fatal("did not scroll past its edge")
+	}
+	if _, ok := s.Drag(); !ok {
+		t.Fatal("the drag ended as its row left")
+	}
+	tt.Release(row.X+10, 390)
+	tt.settle()
+	if _, ok := s.Drag(); ok || len(moves) != 1 || moves[0][0] != 1 || moves[0][1] < 20 {
 		t.Errorf("moves %v", moves)
 	}
 }
