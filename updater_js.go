@@ -30,6 +30,8 @@ type Update struct {
 	Notes   string
 	// Date is when the update was built.
 	Date time.Time
+	// Older reports that Version comes before the running one.
+	Older bool
 }
 
 // Enabled reports whether the app can update itself: not in browsers.
@@ -39,6 +41,14 @@ func (u *UpdaterModule) Enabled() bool { return false }
 func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	return nil, ErrUpdatesDisabled
 }
+
+// CheckAny returns ErrUpdatesDisabled.
+func (u *UpdaterModule) CheckAny(ctx context.Context) (*Update, error) {
+	return nil, ErrUpdatesDisabled
+}
+
+// SetPrereleaseTag does nothing: browsers do not update apps.
+func (u *UpdaterModule) SetPrereleaseTag(tag string) {}
 
 // SetPrereleases does nothing: browsers do not update apps.
 func (u *UpdaterModule) SetPrereleases(on bool) {}
