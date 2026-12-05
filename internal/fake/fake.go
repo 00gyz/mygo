@@ -37,7 +37,6 @@ type Backend struct {
 	Quits       int
 
 	mu               sync.Mutex
-	noSession        bool // SetNoSessionState
 	windows          []*Window
 	trayIDs          []string
 	trays            []*tray
@@ -100,22 +99,15 @@ type Backend struct {
 	DockMenu *platform.Menu
 	// Active is what App.IsActive answers; SetActive changes it.
 	Active bool
-	// FramesOnShow makes a window draw the frame its content asked for as
-	// it shows, as AppKit may display a window it orders in. Main thread
-	// only.
-	FramesOnShow bool
 	// ForegroundAllowed counts AllowForeground calls.
 	ForegroundAllowed int
 	// ActivationToken is the token of WithActivationToken while its
 	// function runs.
 	ActivationToken string
-	// Cleared counts ClearBrowsingData calls for the default store.
+	// Cleared counts ClearBrowsingData calls.
 	Cleared int
-	// cookies holds the cookies of the default store's pages, by name,
-	// domain and path.
+	// cookies holds the cookies of the pages, by name, domain and path.
 	cookies map[platform.CookieKey]platform.Cookie
-	// DataStores are the stores NewDataStore made, in order.
-	DataStores []*DataStore
 	// contentLists are the content rule lists compiled, by identifier;
 	// ContentRuleCompiles counts the compiles.
 	contentLists        map[string]*ContentRuleList
@@ -143,21 +135,9 @@ type Backend struct {
 	// NotificationError, when set, is what showing a notification fails
 	// with.
 	NotificationError error
-	// OnNotification, when set, handles delivery on the main thread, allowing
-	// tests to model an authorization answer that arrives asynchronously.
-	OnNotification func(*platform.Notification, func(error))
 	// NoWebView makes WebViewAvailable report no system webview, as a
 	// machine without one does.
 	NoWebView bool
-	// StyleSheet is the sheet SetStyleSheet loaded last, as GTK styles the
-	// widgets it draws with it. StyleSheetError, when set, is what loading
-	// one fails with, as a sheet that does not parse, which keeps the one
-	// before. Main thread only.
-	StyleSheet      string
-	StyleSheetError error
-	// StartButtons and EndButtons are the desktop's window buttons that
-	// WindowButtons reports, as Linux's button layout gives them.
-	StartButtons, EndButtons []string
 	// notifications are the notifications shown and not yet removed, by
 	// id.
 	notifications map[string]*platform.Notification
@@ -253,12 +233,6 @@ func (b *Backend) QuitRequested() bool {
 	return false
 }
 
-// SetNoSessionState makes the pages keep no session state, as
-// WebView2's: SessionState returns nil and RestoreSessionState fails.
-func (b *Backend) SetNoSessionState(v bool) { b.mu.Lock(); b.noSession = v; b.mu.Unlock() }
-
-func (b *Backend) noSessionState() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.noSession }
-
 // Windows returns the windows created so far.
 func (b *Backend) Windows() []*Window {
 	b.mu.Lock()
@@ -328,6 +302,12 @@ func (b *Backend) ClickMenuItem(id int) { b.h.MenuItemClicked(id) }
 
 // ClickMenuItem simulates choosing an item of this window's menu.
 func (w *Window) ClickMenuItem(id int) { w.H.MenuItemClicked(id) }
+
+// SetThumbnail keeps the image in Thumbnail.
+func (w *Window) SetThumbnail(png []byte) { w.mu.Lock(); w.Thumbnail = png; w.mu.Unlock() }
+
+// ClickThumbButton clicks the button at index i of the thumbnail toolbar.
+func (w *Window) ClickThumbButton(i int) { w.H.ThumbButtonClicked(i) }
 
 func (b *Backend) SetApplicationMenu(m *platform.Menu) {
 	b.mu.Lock()
@@ -448,10 +428,6 @@ func (b *Backend) NotificationsSupported() bool { return true }
 func (b *Backend) WebViewAvailable() bool { return !b.NoWebView }
 
 func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
-	if b.OnNotification != nil {
-		b.OnNotification(n, done)
-		return
-	}
 	b.mu.Lock()
 	if err := b.NotificationError; err != nil {
 		b.mu.Unlock()
@@ -534,11 +510,6 @@ type Window struct {
 	pid       int  // SetProcessID
 	audible   bool // SetAudible
 	muted     bool // SetAudioMuted
-	// capture is the page's capture of each kind (SetCapture).
-	capture [platform.CaptureDisplay + 1]platform.CaptureState
-	pip     bool // TogglePictureInPicture
-	// Restored is the last state RestoreSessionState put back.
-	Restored []byte
 	// Dropped is what DroppedFiles returns, once.
 	Dropped []string
 	// PDF holds the options of the last PrintToPDF.
@@ -560,6 +531,10 @@ type Window struct {
 	OnAllWorkspaces bool
 	AutoHidesMenu   bool
 	Icon            []byte
+	// ThumbButtons are the buttons SetThumbButtons set last.
+	ThumbButtons []platform.ThumbButton
+	// Thumbnail is the image SetThumbnail set last.
+	Thumbnail []byte
 	// RepresentedFile and DocumentEdited are what SetRepresentedFile and
 	// SetDocumentEdited set.
 	RepresentedFile string
@@ -620,8 +595,15 @@ func (w *Window) SetProgressBar(state string, value float64) {
 	w.Progress, w.ProgressValue = state, value
 	w.mu.Unlock()
 }
-func (w *Window) FlashFrame(v bool)                { w.mu.Lock(); w.Flashing = v; w.mu.Unlock() }
-func (w *Window) SetSkipTaskbar(v bool)            { w.mu.Lock(); w.SkipsTaskbar = v; w.mu.Unlock() }
+func (w *Window) FlashFrame(v bool)     { w.mu.Lock(); w.Flashing = v; w.mu.Unlock() }
+func (w *Window) SetSkipTaskbar(v bool) { w.mu.Lock(); w.SkipsTaskbar = v; w.mu.Unlock() }
+
+// SetThumbButtons keeps the buttons in ThumbButtons.
+func (w *Window) SetThumbButtons(b []platform.ThumbButton) {
+	w.mu.Lock()
+	w.ThumbButtons = append([]platform.ThumbButton(nil), b...)
+	w.mu.Unlock()
+}
 func (w *Window) SetVisibleOnAllWorkspaces(v bool) { w.mu.Lock(); w.OnAllWorkspaces = v; w.mu.Unlock() }
 func (w *Window) SetAutoHideMenu(v bool)           { w.mu.Lock(); w.AutoHidesMenu = v; w.mu.Unlock() }
 func (w *Window) SetRepresentedFile(p string)      { w.mu.Lock(); w.RepresentedFile = p; w.mu.Unlock() }
@@ -709,40 +691,30 @@ func (w *Window) Show() {
 	w.visible = true
 	w.focused = w.focused || w.Opts.Flyout == nil || w.Opts.Flyout.Focusable
 	w.mu.Unlock()
-	w.framesOnShow()
 }
-func (w *Window) ShowInactive() { w.mu.Lock(); w.visible = true; w.mu.Unlock(); w.framesOnShow() }
-
-// framesOnShow draws the frame the content asked for with FramesOnShow.
-func (w *Window) framesOnShow() {
-	if w.b.FramesOnShow && w.surface != nil {
-		w.surface.Frame()
-	}
-}
-
-func (w *Window) Hide()                           { w.mu.Lock(); w.visible = false; w.mu.Unlock() }
-func (w *Window) IsVisible() bool                 { w.mu.Lock(); defer w.mu.Unlock(); return w.visible }
-func (w *Window) Focus()                          { w.H.Focused() }
-func (w *Window) Blur()                           { w.H.Blurred() }
-func (w *Window) IsFocused() bool                 { w.mu.Lock(); defer w.mu.Unlock(); return w.focused }
-func (w *Window) Minimize()                       { w.mu.Lock(); w.minimized = true; w.mu.Unlock(); w.H.Minimized() }
-func (w *Window) IsMinimized() bool               { w.mu.Lock(); defer w.mu.Unlock(); return w.minimized }
-func (w *Window) Maximize()                       { w.mu.Lock(); w.maximized = true; w.mu.Unlock(); w.H.Maximized() }
-func (w *Window) Unmaximize()                     { w.mu.Lock(); w.maximized = false; w.mu.Unlock(); w.H.Unmaximized() }
-func (w *Window) IsMaximized() bool               { w.mu.Lock(); defer w.mu.Unlock(); return w.maximized }
-func (w *Window) Restore()                        { w.mu.Lock(); w.minimized = false; w.mu.Unlock(); w.H.Restored() }
-func (w *Window) SetFullScreen(v bool)            { w.mu.Lock(); w.full = v; w.mu.Unlock() }
-func (w *Window) IsFullScreen() bool              { w.mu.Lock(); defer w.mu.Unlock(); return w.full }
-func (w *Window) Center()                         {}
-func (w *Window) SetOpacity(float64)              {}
-func (w *Window) Opacity() float64                { return 1 }
-func (w *Window) SetHasShadow(bool)               {}
-func (w *Window) HasShadow() bool                 { return true }
-func (w *Window) SetIgnoreMouseEvents(bool)       {}
-func (w *Window) SetContentProtection(bool)       {}
-func (w *Window) SetVibrancy(string)              {}
-func (w *Window) SetVibrancyTint(*platform.Color) {}
-func (w *Window) SetActiveAppearance(v bool)      { w.mu.Lock(); w.active = v; w.mu.Unlock() }
+func (w *Window) ShowInactive()              { w.mu.Lock(); w.visible = true; w.mu.Unlock() }
+func (w *Window) Hide()                      { w.mu.Lock(); w.visible = false; w.mu.Unlock() }
+func (w *Window) IsVisible() bool            { w.mu.Lock(); defer w.mu.Unlock(); return w.visible }
+func (w *Window) Focus()                     { w.H.Focused() }
+func (w *Window) Blur()                      { w.H.Blurred() }
+func (w *Window) IsFocused() bool            { w.mu.Lock(); defer w.mu.Unlock(); return w.focused }
+func (w *Window) Minimize()                  { w.mu.Lock(); w.minimized = true; w.mu.Unlock(); w.H.Minimized() }
+func (w *Window) IsMinimized() bool          { w.mu.Lock(); defer w.mu.Unlock(); return w.minimized }
+func (w *Window) Maximize()                  { w.mu.Lock(); w.maximized = true; w.mu.Unlock(); w.H.Maximized() }
+func (w *Window) Unmaximize()                { w.mu.Lock(); w.maximized = false; w.mu.Unlock(); w.H.Unmaximized() }
+func (w *Window) IsMaximized() bool          { w.mu.Lock(); defer w.mu.Unlock(); return w.maximized }
+func (w *Window) Restore()                   { w.mu.Lock(); w.minimized = false; w.mu.Unlock(); w.H.Restored() }
+func (w *Window) SetFullScreen(v bool)       { w.mu.Lock(); w.full = v; w.mu.Unlock() }
+func (w *Window) IsFullScreen() bool         { w.mu.Lock(); defer w.mu.Unlock(); return w.full }
+func (w *Window) Center()                    {}
+func (w *Window) SetOpacity(float64)         {}
+func (w *Window) Opacity() float64           { return 1 }
+func (w *Window) SetHasShadow(bool)          {}
+func (w *Window) HasShadow() bool            { return true }
+func (w *Window) SetIgnoreMouseEvents(bool)  {}
+func (w *Window) SetContentProtection(bool)  {}
+func (w *Window) SetVibrancy(string)         {}
+func (w *Window) SetActiveAppearance(v bool) { w.mu.Lock(); w.active = v; w.mu.Unlock() }
 
 func (w *Window) SetWindowButtonsTheme(string) {}
 
@@ -776,48 +748,6 @@ func (w *Window) IsDevToolsOpened() bool             { w.mu.Lock(); defer w.mu.U
 func (w *Window) CapturePage(cb func([]byte, error)) { cb([]byte("png"), nil) }
 func (w *Window) Print()                             {}
 
-// TogglePictureInPicture moves the page's video into picture in picture
-// or back, as a page with a video it can move.
-func (w *Window) TogglePictureInPicture() { w.mu.Lock(); w.pip = !w.pip; w.mu.Unlock() }
-
-func (w *Window) PictureInPictureActive(cb func(bool)) {
-	w.mu.Lock()
-	pip := w.pip
-	w.mu.Unlock()
-	cb(pip)
-}
-
-// fakeSession begins the session states of the fake engine, which
-// SessionState makes of the page's URL.
-const fakeSession = "fake session of "
-
-// SessionState returns "fake session of " and the page's URL, as an
-// engine returns its back/forward list, or nil while the backend keeps no
-// session state (Backend.SetNoSessionState), as WebView2.
-func (w *Window) SessionState() []byte {
-	if w.b.noSessionState() {
-		return nil
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return []byte(fakeSession + w.url)
-}
-
-// RestoreSessionState puts back a state SessionState made, which goes to
-// its URL, and records it in Restored; it can't while the backend keeps
-// no session state, nor read other states.
-func (w *Window) RestoreSessionState(state []byte) bool {
-	url, ok := bytes.CutPrefix(state, []byte(fakeSession))
-	if !ok || w.b.noSessionState() {
-		return false
-	}
-	w.mu.Lock()
-	w.Restored = state
-	w.url = string(url)
-	w.mu.Unlock()
-	return true
-}
-
 // SetProcessID sets the process ID the page reports, as a backend whose
 // web view runs in a process of that ID; 0, the default, is none known.
 func (w *Window) SetProcessID(pid int) { w.mu.Lock(); w.pid = pid; w.mu.Unlock() }
@@ -831,32 +761,6 @@ func (w *Window) SetAudible(v bool) {
 	w.audible = v
 	w.mu.Unlock()
 	w.H.AudibleChanged(v)
-}
-
-// SetCapture sets the page's capture of kind (CaptureState) and reports
-// it to the handler (CaptureStateChanged), as a backend does whenever the
-// page starts, mutes or stops capturing; it reports it even when it did
-// not change. Call it on the main thread, where backends report it.
-func (w *Window) SetCapture(kind platform.CaptureKind, state platform.CaptureState) {
-	w.mu.Lock()
-	w.capture[kind] = state
-	w.mu.Unlock()
-	w.H.CaptureStateChanged(kind, state)
-}
-
-func (w *Window) CaptureState(kind platform.CaptureKind) platform.CaptureState {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.capture[kind]
-}
-
-// SetCaptureState mutes, unmutes or stops the page's capture of kind, as
-// a page takes it, and reports it to the handler; it does nothing while
-// the page captures no such device.
-func (w *Window) SetCaptureState(kind platform.CaptureKind, state platform.CaptureState) {
-	if w.CaptureState(kind) != platform.CaptureNone {
-		w.SetCapture(kind, state)
-	}
 }
 
 // addHTML records a document LoadHTML loads.
@@ -1032,6 +936,14 @@ func (app) OpenedAtLogin() bool { return false }
 
 func (a app) SetDockMenu(m *platform.Menu) { a.b.mu.Lock(); a.b.DockMenu = m; a.b.mu.Unlock() }
 
+func (a app) ClearBrowsingData(done func(error)) {
+	a.b.mu.Lock()
+	a.b.Cleared++
+	clear(a.b.cookies)
+	a.b.mu.Unlock()
+	done(nil)
+}
+
 func (a app) IsURLSchemeRegistered(scheme, id, name string) bool {
 	a.b.mu.Lock()
 	defer a.b.mu.Unlock()
@@ -1159,16 +1071,10 @@ func (c clipboard) Close() {
 
 type shell struct{}
 
-// OpenedExternal are the URLs OpenExternal was given. Main thread only.
-var OpenedExternal []string
-
-func (shell) OpenExternal(url string) error {
-	OpenedExternal = append(OpenedExternal, url)
-	return nil
-}
-func (shell) OpenPath(string) error   { return nil }
-func (shell) ShowItemInFolder(string) {}
-func (shell) Beep()                   {}
+func (shell) OpenExternal(string) error { return nil }
+func (shell) OpenPath(string) error     { return nil }
+func (shell) ShowItemInFolder(string)   {}
+func (shell) Beep()                     {}
 
 // Trashed are the paths TrashItem was given.
 var Trashed []string
@@ -1192,11 +1098,6 @@ func (shell) FileIcon(path string, size int) ([]byte, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	return shell{}.TypeIcon("", size)
-}
-
-// TypeIcon returns a transparent PNG of the size asked for.
-func (shell) TypeIcon(ext string, size int) ([]byte, error) {
 	var buf bytes.Buffer
 	err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, size, size)))
 	return buf.Bytes(), err
@@ -1264,20 +1165,6 @@ func (screen) Displays() []platform.Display {
 	}}
 }
 func (screen) CursorPoint() platform.Point { return platform.Point{X: 10, Y: 20} }
-
-// WindowButtons returns StartButtons and EndButtons, as Linux's desktop
-// layout gives them (platform.WindowButtonsBackend).
-func (b *Backend) WindowButtons() (start, end []string) { return b.StartButtons, b.EndButtons }
-
-// SetStyleSheet loads css in place of the sheet before, as Linux's GTK
-// does (platform.StyleBackend).
-func (b *Backend) SetStyleSheet(css string) error {
-	if b.StyleSheetError != nil {
-		return b.StyleSheetError
-	}
-	b.StyleSheet = css
-	return nil
-}
 
 type theme struct{ b *Backend }
 
@@ -1369,6 +1256,8 @@ type tray struct {
 	b *Backend
 	h platform.TrayHandler
 }
+
+func (*tray) Added() bool { return true }
 
 func (t *tray) Dark() bool {
 	t.b.mu.Lock()
