@@ -10,8 +10,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"log"
-	"time"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/accelerator"
@@ -48,9 +46,10 @@ const (
 	nifInfo    = 0x10
 	nifShowTip = 0x80
 
-	niifNone    = 0x00
-	niifUser    = 0x04
-	niifNoSound = 0x10
+	niifNone      = 0x00
+	niifUser      = 0x04
+	niifNoSound   = 0x10
+	niifLargeIcon = 0x20
 
 	ninBalloonTimeout   = wmUser + 4
 	ninBalloonUserClick = wmUser + 5
@@ -70,10 +69,11 @@ type tray struct {
 	tip   string
 	menu  *platform.Menu
 	added bool
-	retry *time.Timer
 	// notification is the id of the notification the icon shows, if any.
 	notification string
 	temporary    bool // added only to show a notification
+	// balloon is the icon of the notification's image, if it has one.
+	balloon uintptr
 	// dark is the taskbar's appearance, as last told.
 	dark bool
 	// image is the PNG the icon shows, and template whether it is black
@@ -120,48 +120,18 @@ func (t *tray) data(flags uint32) notifyIconData {
 	return d
 }
 
-// notifyTray is replaceable in tests: a shell refusal must not look like
-// a registered icon, or prevent a later retry.
-var notifyTray = func(message uintptr, d *notifyIconData) bool {
-	r, _, _ := procShellNotifyIconW.Call(message, uintptr(unsafe.Pointer(d)))
-	return r != 0
-}
-
-func (t *tray) retryAdd() {
-	if t.retry != nil || t.b.appHwnd == 0 {
-		return
-	}
-	t.retry = time.AfterFunc(time.Second, func() {
-		t.b.post(func() {
-			t.retry = nil
-			if t.b.trays[t.id] == t && !t.added {
-				t.add()
-			}
-		})
-	})
-}
-
 func (t *tray) add() {
-	if t.retry != nil {
-		return // bounds queries must not turn a pending retry into a tight loop
-	}
 	d := t.data(0)
-	t.added = notifyTray(nimAdd, &d)
-	if !t.added {
-		log.Printf("mygo: cannot add tray icon %d; retrying", t.id)
-		t.retryAdd()
-	}
+	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&d)))
+	t.added = true
 }
 
 func (t *tray) update() {
 	if !t.added {
-		return // the queued initial add, or retry, uses its latest image
+		return // NewTray adds it as it is
 	}
 	d := t.data(0)
-	if !notifyTray(nimModify, &d) {
-		t.added = false
-		t.add()
-	}
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
 }
 
 func (t *tray) SetImage(data []byte, template bool) error {
@@ -293,8 +263,7 @@ func (t *tray) Bounds() platform.Rect {
 	if !ok {
 		return platform.Rect{}
 	}
-	dpi := monitorDPI(monitorAt(int(r.Left), int(r.Top)))
-	return platform.Rect{X: toDIP(r.Left, dpi), Y: toDIP(r.Top, dpi), Width: toDIP(r.Right-r.Left, dpi), Height: toDIP(r.Bottom-r.Top, dpi)}
+	return screenSpace().rectToDIP(pixelRect(r))
 }
 
 // rect returns where the icon is on the screen, in physical pixels.
@@ -321,10 +290,6 @@ func (t *tray) rect() (rect, bool) {
 }
 
 func (t *tray) Destroy() {
-	if t.retry != nil {
-		t.retry.Stop()
-		t.retry = nil
-	}
 	if t.added {
 		d := t.data(0)
 		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
@@ -334,7 +299,15 @@ func (t *tray) Destroy() {
 		procDestroyIcon.Call(t.icon)
 		t.icon = 0
 	}
+	t.destroyBalloonIcon()
 	delete(t.b.trays, t.id)
+}
+
+func (t *tray) destroyBalloonIcon() {
+	if t.balloon != 0 {
+		procDestroyIcon.Call(t.balloon)
+		t.balloon = 0
+	}
 }
 
 // trayMessage handles the callback message of the notification area.
@@ -394,6 +367,11 @@ func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
 }
 
 func (b *Backend) showNotification(n *platform.Notification) error {
+	if old := b.notifications[n.ID]; old != nil {
+		// Shown again under its ID: the notification it replaces gives up
+		// its tray, and its balloon's icon, rather than leaving them.
+		b.finishNotification(old.tray)
+	}
 	var t *tray
 	for _, x := range b.trays {
 		if !x.temporary && x.notification == "" && x.added {
@@ -425,6 +403,12 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 	if n.Silent {
 		d.InfoFlags |= niifNoSound
 	}
+	if len(n.Image) > 0 && notificationIcon != nil {
+		if t.balloon = notificationIcon(n.Image, dpiOf(b.appHwnd)); t.balloon != 0 {
+			d.BalloonIcon = t.balloon
+			d.InfoFlags |= niifLargeIcon
+		}
+	}
 	if r, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d))); r == 0 {
 		b.finishNotification(t)
 		return fmt.Errorf("mygo: cannot show the notification")
@@ -453,6 +437,7 @@ func (b *Backend) finishNotification(t *tray) {
 	}
 	d := t.data(nifInfo) // an empty balloon hides the current one
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+	t.destroyBalloonIcon()
 }
 
 // Global shortcuts.
